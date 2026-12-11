@@ -44,6 +44,16 @@
       color: #cbd5e1;
     }
 
+    select {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      background: #0b0f17;
+      color: #f8fafc;
+      font-size: 0.9rem;
+    }
+
     .fila {
       display: flex;
       gap: 10px;
@@ -110,13 +120,19 @@
     <h1>Salida en Vivo · Solo Audio</h1>
     <p class="aviso">
       Enchufá el plug a la consola siempre con <strong>Sonido: OFF</strong> para evitar golpes.
-      <span class="alerta">Cuidado con el acople (feedback) si hay parlantes cerca del instrumento.</span>
+      <span class="alerta">Activá No molestar en el celular para evitar notificaciones de WhatsApp.</span>
     </p>
+    <div class="control">
+      <label for="selector-entrada"><span>Entrada de audio</span></label>
+      <select id="selector-entrada">
+        <option value="">Micrófono por defecto del sistema</option>
+      </select>
+    </div>
     <div class="fila">
       <button id="btn-iniciar" class="btn-iniciar" type="button">Activar audio</button>
       <button id="btn-sonido" class="btn-off" type="button">Sonido: OFF (Mute)</button>
     </div>
-    <div id="estado" class="aviso">Estado: Audio inactivo · Salida muteada</div>
+    <div id="estado" class="aviso">Estado: Audio inactivo · Salida MUTEADA</div>
   </div>
 
   <div class="panel">
@@ -157,6 +173,7 @@
     let sonidoActivo = false;
 
     const estadoEl = document.getElementById("estado");
+    const selectorEntrada = document.getElementById("selector-entrada");
     const btnIniciar = document.getElementById("btn-iniciar");
     const btnSonido = document.getElementById("btn-sonido");
 
@@ -184,6 +201,36 @@
       const estadoSalida = sonidoActivo ? "ACTIVA" : "MUTEADA";
       const wakeTexto = wakeLock ? " · Pantalla: activa" : "";
       estadoEl.textContent = `Estado: ${estadoAudio} · Salida ${estadoSalida}${obtenerLatenciaTexto()}${wakeTexto}`;
+    }
+
+    async function listarEntradas(deviceIdSeleccionado = "") {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+      try {
+        const dispositivos = await navigator.mediaDevices.enumerateDevices();
+        const entradas = dispositivos.filter((d) => d.kind === "audioinput");
+        const valorActual = deviceIdSeleccionado || selectorEntrada.value;
+        selectorEntrada.innerHTML = '<option value="">Micrófono por defecto del sistema</option>';
+        entradas.forEach((entrada, idx) => {
+          const opt = document.createElement("option");
+          opt.value = entrada.deviceId;
+          opt.textContent = entrada.label || `Entrada de audio ${idx + 1}`;
+          selectorEntrada.appendChild(opt);
+        });
+        if (valorActual) {
+          selectorEntrada.value = valorActual;
+        }
+      } catch (e) {}
+    }
+
+    function detenerStreamActual() {
+      if (stream) {
+        stream.getTracks().forEach((track) => track.stop());
+        stream = null;
+      }
+      if (source) {
+        try { source.disconnect(); } catch (e) {}
+        source = null;
+      }
     }
 
     async function pedirWakeLock() {
@@ -232,8 +279,91 @@
       masterGain.gain.setTargetAtTime(destinoMaster, now, 0.04);
     }
 
+    async function abrirFlujoAudio(forzarReinicio = false) {
+      const elegido = selectorEntrada.value;
+      if (forzarReinicio) {
+        detenerStreamActual();
+      }
+
+      if (!stream) {
+        const audioConstraints = {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false
+        };
+        if (elegido) {
+          audioConstraints.deviceId = { exact: elegido };
+        }
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: audioConstraints,
+          video: false
+        });
+      }
+
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!ctx) {
+        ctx = new AudioCtx({ latencyHint: "interactive" });
+
+        eqLow = ctx.createBiquadFilter();
+        eqLow.type = "lowshelf";
+        eqLow.frequency.value = 120;
+
+        eqMid = ctx.createBiquadFilter();
+        eqMid.type = "peaking";
+        eqMid.frequency.value = 1000;
+        eqMid.Q.value = 1.0;
+
+        eqHigh = ctx.createBiquadFilter();
+        eqHigh.type = "highshelf";
+        eqHigh.frequency.value = 4500;
+
+        balanceGain = ctx.createGain();
+        masterGain = ctx.createGain();
+        masterGain.gain.value = 0;
+
+        eqLow.connect(eqMid);
+        eqMid.connect(eqHigh);
+        eqHigh.connect(balanceGain);
+
+        if (typeof ctx.createStereoPanner === "function") {
+          panner = ctx.createStereoPanner();
+          balanceGain.connect(panner);
+          panner.connect(masterGain);
+        } else {
+          balanceGain.connect(masterGain);
+        }
+
+        masterGain.connect(ctx.destination);
+      }
+
+      if (!source) {
+        source = ctx.createMediaStreamSource(stream);
+        source.connect(eqLow);
+      }
+
+      if (ctx.state === "suspended") {
+        await ctx.resume();
+      }
+
+      await listarEntradas(elegido);
+      await pedirWakeLock();
+      aplicarParametros(false);
+      btnIniciar.textContent = "Audio activo";
+      actualizarEstado();
+    }
+
     [volL, volR, eqB, eqM, eqT].forEach((el) => {
       el.addEventListener("input", () => aplicarParametros(true));
+    });
+
+    selectorEntrada.addEventListener("change", async () => {
+      if (!stream) return;
+      try {
+        await abrirFlujoAudio(true);
+      } catch (err) {
+        const detalle = err && err.name ? ` (${err.name})` : "";
+        actualizarEstado(`No se pudo cambiar la entrada${detalle}. Revisá el receptor USB-C.`);
+      }
     });
 
     btnSonido.addEventListener("click", async () => {
@@ -254,63 +384,7 @@
 
     btnIniciar.addEventListener("click", async () => {
       try {
-        if (!stream) {
-          stream = await navigator.mediaDevices.getUserMedia({
-            audio: {
-              echoCancellation: false,
-              noiseSuppression: false,
-              autoGainControl: false
-            },
-            video: false
-          });
-        }
-
-        const AudioCtx = window.AudioContext || window.webkitAudioContext;
-        if (!ctx) {
-          ctx = new AudioCtx({ latencyHint: "interactive" });
-          source = ctx.createMediaStreamSource(stream);
-
-          eqLow = ctx.createBiquadFilter();
-          eqLow.type = "lowshelf";
-          eqLow.frequency.value = 120;
-
-          eqMid = ctx.createBiquadFilter();
-          eqMid.type = "peaking";
-          eqMid.frequency.value = 1000;
-          eqMid.Q.value = 1.0;
-
-          eqHigh = ctx.createBiquadFilter();
-          eqHigh.type = "highshelf";
-          eqHigh.frequency.value = 4500;
-
-          balanceGain = ctx.createGain();
-          masterGain = ctx.createGain();
-          masterGain.gain.value = 0;
-
-          source.connect(eqLow);
-          eqLow.connect(eqMid);
-          eqMid.connect(eqHigh);
-          eqHigh.connect(balanceGain);
-
-          if (typeof ctx.createStereoPanner === "function") {
-            panner = ctx.createStereoPanner();
-            balanceGain.connect(panner);
-            panner.connect(masterGain);
-          } else {
-            balanceGain.connect(masterGain);
-          }
-
-          masterGain.connect(ctx.destination);
-        }
-
-        if (ctx.state === "suspended") {
-          await ctx.resume();
-        }
-
-        await pedirWakeLock();
-        aplicarParametros(false);
-        btnIniciar.textContent = "Audio activo";
-        actualizarEstado();
+        await abrirFlujoAudio(false);
       } catch (err) {
         const detalle = err && err.name ? ` (${err.name})` : "";
         actualizarEstado(`No se pudo acceder al audio${detalle}. Revisá los permisos del micrófono.`);

@@ -116,7 +116,7 @@
       <button id="btn-iniciar" class="btn-iniciar" type="button">Activar audio</button>
       <button id="btn-sonido" class="btn-off" type="button">Sonido: OFF (Mute)</button>
     </div>
-    <div id="estado" class="aviso">Estado: Audio inactivo · Salida muteada · Latencia: --</div>
+    <div id="estado" class="aviso">Estado: Audio inactivo · Salida muteada</div>
   </div>
 
   <div class="panel">
@@ -152,7 +152,7 @@
       navigator.serviceWorker.register("sw.js").catch(() => {});
     }
 
-    let ctx, stream, source, eqLow, eqMid, eqHigh, gainL, gainR, merger, masterGain;
+    let ctx, stream, source, eqLow, eqMid, eqHigh, panner, balanceGain, masterGain;
     let wakeLock = null;
     let sonidoActivo = false;
 
@@ -167,26 +167,23 @@
     const eqT = document.getElementById("eq-t");
 
     function obtenerLatenciaTexto() {
-      if (!ctx) return "--";
+      if (!ctx) return "";
       const base = typeof ctx.baseLatency === "number" ? ctx.baseLatency : 0;
       const out = typeof ctx.outputLatency === "number" ? ctx.outputLatency : 0;
       const totalMs = Math.round((base + out) * 1000);
-      if (totalMs > 0) {
-        return `${totalMs} ms (base ${Math.round(base * 1000)} ms / salida ${Math.round(out * 1000)} ms)`;
-      }
-      if (ctx.sampleRate) {
-        const estimadoMs = Math.round((128 / ctx.sampleRate) * 1000);
-        return `~${estimadoMs} ms (búfer ${ctx.sampleRate} Hz)`;
-      }
-      return "no reportada";
+      return totalMs > 0 ? ` · Latencia: ${totalMs} ms` : "";
     }
 
-    function actualizarEstado() {
+    function actualizarEstado(mensajeExtra = "") {
+      if (mensajeExtra) {
+        estadoEl.textContent = mensajeExtra;
+        return;
+      }
       const audioListo = Boolean(stream && ctx && ctx.state !== "closed");
       const estadoAudio = audioListo ? "Audio listo" : "Audio inactivo";
       const estadoSalida = sonidoActivo ? "ACTIVA" : "MUTEADA";
-      const wakeTexto = wakeLock ? "Pantalla: activa" : "Pantalla: libre";
-      estadoEl.textContent = `Estado: ${estadoAudio} · Salida ${estadoSalida} · Latencia: ${obtenerLatenciaTexto()} · ${wakeTexto}`;
+      const wakeTexto = wakeLock ? " · Pantalla: activa" : "";
+      estadoEl.textContent = `Estado: ${estadoAudio} · Salida ${estadoSalida}${obtenerLatenciaTexto()}${wakeTexto}`;
     }
 
     async function pedirWakeLock() {
@@ -199,9 +196,7 @@
           actualizarEstado();
         });
         actualizarEstado();
-      } catch (e) {
-        actualizarEstado();
-      }
+      } catch (e) {}
     }
 
     function actualizarEtiquetas() {
@@ -214,15 +209,24 @@
 
     function aplicarParametros(suave = true) {
       actualizarEtiquetas();
-      if (!ctx || !masterGain) return;
+      if (!ctx || !masterGain || !balanceGain) return;
       const now = ctx.currentTime;
       const tc = suave ? 0.03 : 0.005;
+
+      const lVal = Number(volL.value);
+      const rVal = Number(volR.value);
+      const promedioLR = (lVal + rVal) / 2;
 
       eqLow.gain.setTargetAtTime(Number(eqB.value), now, tc);
       eqMid.gain.setTargetAtTime(Number(eqM.value), now, tc);
       eqHigh.gain.setTargetAtTime(Number(eqT.value), now, tc);
-      gainL.gain.setTargetAtTime(Number(volL.value), now, tc);
-      gainR.gain.setTargetAtTime(Number(volR.value), now, tc);
+      balanceGain.gain.setTargetAtTime(promedioLR, now, tc);
+
+      if (panner) {
+        const suma = lVal + rVal;
+        const panPos = suma > 0.001 ? Math.max(-1, Math.min(1, (rVal - lVal) / suma)) : 0;
+        panner.pan.setTargetAtTime(panPos, now, tc);
+      }
 
       const destinoMaster = sonidoActivo ? 1 : 0;
       masterGain.gain.setTargetAtTime(destinoMaster, now, 0.04);
@@ -255,8 +259,7 @@
             audio: {
               echoCancellation: false,
               noiseSuppression: false,
-              autoGainControl: false,
-              channelCount: 2
+              autoGainControl: false
             },
             video: false
           });
@@ -280,26 +283,23 @@
           eqHigh.type = "highshelf";
           eqHigh.frequency.value = 4500;
 
-          gainL = ctx.createGain();
-          gainR = ctx.createGain();
-          merger = ctx.createChannelMerger(2);
-          merger.channelCount = 2;
-          merger.channelCountMode = "explicit";
-
+          balanceGain = ctx.createGain();
           masterGain = ctx.createGain();
           masterGain.gain.value = 0;
 
           source.connect(eqLow);
           eqLow.connect(eqMid);
           eqMid.connect(eqHigh);
+          eqHigh.connect(balanceGain);
 
-          eqHigh.connect(gainL);
-          eqHigh.connect(gainR);
+          if (typeof ctx.createStereoPanner === "function") {
+            panner = ctx.createStereoPanner();
+            balanceGain.connect(panner);
+            panner.connect(masterGain);
+          } else {
+            balanceGain.connect(masterGain);
+          }
 
-          gainL.connect(merger, 0, 0);
-          gainR.connect(merger, 0, 1);
-
-          merger.connect(masterGain);
           masterGain.connect(ctx.destination);
         }
 
@@ -312,7 +312,8 @@
         btnIniciar.textContent = "Audio activo";
         actualizarEstado();
       } catch (err) {
-        estadoEl.textContent = "No se pudo acceder al audio. Revisá los permisos del micrófono.";
+        const detalle = err && err.name ? ` (${err.name})` : "";
+        actualizarEstado(`No se pudo acceder al audio${detalle}. Revisá los permisos del micrófono.`);
       }
     });
 

@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#090d14" />
+  <link rel="manifest" href="manifest.json" />
+  <title>Puente Vivo — Audio a Consola</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      background: #090d14;
+      color: #f8fafc;
+      min-height: 100dvh;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .panel {
+      background: #121824;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 16px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    h1 {
+      font-size: 1.15rem;
+      color: #ffbe0b;
+    }
+
+    h2 {
+      font-size: 0.95rem;
+      color: #cbd5e1;
+    }
+
+    .fila {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    button {
+      flex: 1;
+      min-width: 135px;
+      padding: 12px 14px;
+      border-radius: 12px;
+      border: none;
+      font-weight: 800;
+      font-size: 0.95rem;
+      cursor: pointer;
+    }
+
+    .btn-iniciar {
+      background: #3a86ff;
+      color: #ffffff;
+    }
+
+    .btn-off {
+      background: #ef4444;
+      color: #ffffff;
+    }
+
+    .btn-on {
+      background: #06d6a0;
+      color: #091015;
+    }
+
+    .control {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .control label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.88rem;
+    }
+
+    input[type="range"] {
+      width: 100%;
+      accent-color: #ffbe0b;
+    }
+
+    .aviso {
+      font-size: 0.83rem;
+      color: #94a3b8;
+      line-height: 1.4;
+    }
+
+    .alerta {
+      color: #fbbf24;
+      font-weight: 600;
+    }
+  </style>
+</head>
+<body>
+  <div class="panel">
+    <h1>Salida en Vivo · Solo Audio</h1>
+    <p class="aviso">
+      Enchufá el plug a la consola siempre con <strong>Sonido: OFF</strong> para evitar golpes.
+      <span class="alerta">Cuidado con el acople (feedback) si hay parlantes cerca del instrumento.</span>
+    </p>
+    <div class="fila">
+      <button id="btn-iniciar" class="btn-iniciar" type="button">Activar audio</button>
+      <button id="btn-sonido" class="btn-off" type="button">Sonido: OFF (Mute)</button>
+    </div>
+    <div id="estado" class="aviso">Estado: Audio inactivo · Salida muteada</div>
+  </div>
+
+  <div class="panel">
+    <h2>Volumen Izquierda / Derecha</h2>
+    <div class="control">
+      <label><span>Izquierda (L)</span><span id="val-l">80%</span></label>
+      <input id="vol-l" type="range" min="0" max="1.5" step="0.05" value="0.8" />
+    </div>
+    <div class="control">
+      <label><span>Derecha (R)</span><span id="val-r">80%</span></label>
+      <input id="vol-r" type="range" min="0" max="1.5" step="0.05" value="0.8" />
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>Ecualización</h2>
+    <div class="control">
+      <label><span>Graves (120 Hz)</span><span id="val-eq-b">0 dB</span></label>
+      <input id="eq-b" type="range" min="-12" max="12" step="1" value="0" />
+    </div>
+    <div class="control">
+      <label><span>Medios (1000 Hz)</span><span id="val-eq-m">0 dB</span></label>
+      <input id="eq-m" type="range" min="-12" max="12" step="1" value="0" />
+    </div>
+    <div class="control">
+      <label><span>Agudos (4500 Hz)</span><span id="val-eq-t">0 dB</span></label>
+      <input id="eq-t" type="range" min="-12" max="12" step="1" value="0" />
+    </div>
+  </div>
+
+  <script>
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("sw.js").catch(() => {});
+    }
+
+    let ctx, stream, source, eqLow, eqMid, eqHigh, splitter, gainL, gainR, merger, masterGain;
+    let sonidoActivo = false;
+
+    const estadoEl = document.getElementById("estado");
+    const btnIniciar = document.getElementById("btn-iniciar");
+    const btnSonido = document.getElementById("btn-sonido");
+
+    const volL = document.getElementById("vol-l");
+    const volR = document.getElementById("vol-r");
+    const eqB = document.getElementById("eq-b");
+    const eqM = document.getElementById("eq-m");
+    const eqT = document.getElementById("eq-t");
+
+    function actualizarEtiquetas() {
+      document.getElementById("val-l").textContent = Math.round(Number(volL.value) * 100) + "%";
+      document.getElementById("val-r").textContent = Math.round(Number(volR.value) * 100) + "%";
+      document.getElementById("val-eq-b").textContent = eqB.value + " dB";
+      document.getElementById("val-eq-m").textContent = eqM.value + " dB";
+      document.getElementById("val-eq-t").textContent = eqT.value + " dB";
+    }
+
+    function aplicarParametros(suave = true) {
+      actualizarEtiquetas();
+      if (!ctx || !masterGain) return;
+      const now = ctx.currentTime;
+      const tc = suave ? 0.03 : 0.005;
+
+      eqLow.gain.setTargetAtTime(Number(eqB.value), now, tc);
+      eqMid.gain.setTargetAtTime(Number(eqM.value), now, tc);
+      eqHigh.gain.setTargetAtTime(Number(eqT.value), now, tc);
+      gainL.gain.setTargetAtTime(Number(volL.value), now, tc);
+      gainR.gain.setTargetAtTime(Number(volR.value), now, tc);
+
+      const destinoMaster = sonidoActivo ? 1 : 0;
+      masterGain.gain.setTargetAtTime(destinoMaster, now, 0.04);
+    }
+
+    [volL, volR, eqB, eqM, eqT].forEach((el) => {
+      el.addEventListener("input", () => aplicarParametros(true));
+    });
+
+    btnSonido.addEventListener("click", () => {
+      sonidoActivo = !sonidoActivo;
+      if (sonidoActivo) {
+        btnSonido.textContent = "Sonido: ON (A consola)";
+        btnSonido.className = "btn-on";
+      } else {
+        btnSonido.textContent = "Sonido: OFF (Mute)";
+        btnSonido.className = "btn-off";
+      }
+      aplicarParametros(true);
+      estadoEl.textContent = `Estado: ${stream ? "Audio listo" : "Audio inactivo"} · Salida ${sonidoActivo ? "ACTIVA" : "MUTEADA"}`;
+    });
+
+    btnIniciar.addEventListener("click", async () => {
+      try {
+        if (!stream) {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: false,
+              noiseSuppression: false,
+              autoGainControl: false,
+              channelCount: 2
+            },
+            video: false
+          });
+        }
+
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!ctx) {
+          ctx = new AudioCtx({ latencyHint: "interactive" });
+          source = ctx.createMediaStreamSource(stream);
+
+          eqLow = ctx.createBiquadFilter();
+          eqLow.type = "lowshelf";
+          eqLow.frequency.value = 120;
+
+          eqMid = ctx.createBiquadFilter();
+          eqMid.type = "peaking";
+          eqMid.frequency.value = 1000;
+          eqMid.Q.value = 1.0;
+
+          eqHigh = ctx.createBiquadFilter();
+          eqHigh.type = "highshelf";
+          eqHigh.frequency.value = 4500;
+
+          splitter = ctx.createChannelSplitter(2);
+          gainL = ctx.createGain();
+          gainR = ctx.createGain();
+          merger = ctx.createChannelMerger(2);
+
+          masterGain = ctx.createGain();
+          masterGain.gain.value = 0;
+
+          source.connect(eqLow);
+          eqLow.connect(eqMid);
+          eqMid.connect(eqHigh);
+          eqHigh.connect(splitter);
+
+          splitter.connect(gainL, 0);
+          splitter.connect(gainR, 1);
+          gainL.connect(merger, 0, 0);
+          gainR.connect(merger, 0, 1);
+
+          merger.connect(masterGain);
+          masterGain.connect(ctx.destination);
+        }
+
+        if (ctx.state === "suspended") {
+          await ctx.resume();
+        }
+
+        aplicarParametros(false);
+        btnIniciar.textContent = "Audio activo";
+        estadoEl.textContent = `Estado: Audio listo · Salida ${sonidoActivo ? "ACTIVA" : "MUTEADA"}`;
+      } catch (err) {
+        estadoEl.textContent = "No se pudo acceder al audio. Revisá los permisos del micrófono.";
+      }
+    });
+
+    actualizarEtiquetas();
+  </script>
+</body>
+</html>

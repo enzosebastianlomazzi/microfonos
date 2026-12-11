@@ -116,7 +116,7 @@
       <button id="btn-iniciar" class="btn-iniciar" type="button">Activar audio</button>
       <button id="btn-sonido" class="btn-off" type="button">Sonido: OFF (Mute)</button>
     </div>
-    <div id="estado" class="aviso">Estado: Audio inactivo · Salida muteada</div>
+    <div id="estado" class="aviso">Estado: Audio inactivo · Salida muteada · Latencia: --</div>
   </div>
 
   <div class="panel">
@@ -152,7 +152,8 @@
       navigator.serviceWorker.register("sw.js").catch(() => {});
     }
 
-    let ctx, stream, source, eqLow, eqMid, eqHigh, splitter, gainL, gainR, merger, masterGain;
+    let ctx, stream, source, eqLow, eqMid, eqHigh, gainL, gainR, merger, masterGain;
+    let wakeLock = null;
     let sonidoActivo = false;
 
     const estadoEl = document.getElementById("estado");
@@ -164,6 +165,44 @@
     const eqB = document.getElementById("eq-b");
     const eqM = document.getElementById("eq-m");
     const eqT = document.getElementById("eq-t");
+
+    function obtenerLatenciaTexto() {
+      if (!ctx) return "--";
+      const base = typeof ctx.baseLatency === "number" ? ctx.baseLatency : 0;
+      const out = typeof ctx.outputLatency === "number" ? ctx.outputLatency : 0;
+      const totalMs = Math.round((base + out) * 1000);
+      if (totalMs > 0) {
+        return `${totalMs} ms (base ${Math.round(base * 1000)} ms / salida ${Math.round(out * 1000)} ms)`;
+      }
+      if (ctx.sampleRate) {
+        const estimadoMs = Math.round((128 / ctx.sampleRate) * 1000);
+        return `~${estimadoMs} ms (búfer ${ctx.sampleRate} Hz)`;
+      }
+      return "no reportada";
+    }
+
+    function actualizarEstado() {
+      const audioListo = Boolean(stream && ctx && ctx.state !== "closed");
+      const estadoAudio = audioListo ? "Audio listo" : "Audio inactivo";
+      const estadoSalida = sonidoActivo ? "ACTIVA" : "MUTEADA";
+      const wakeTexto = wakeLock ? "Pantalla: activa" : "Pantalla: libre";
+      estadoEl.textContent = `Estado: ${estadoAudio} · Salida ${estadoSalida} · Latencia: ${obtenerLatenciaTexto()} · ${wakeTexto}`;
+    }
+
+    async function pedirWakeLock() {
+      if (!("wakeLock" in navigator) || !stream) return;
+      try {
+        if (wakeLock) return;
+        wakeLock = await navigator.wakeLock.request("screen");
+        wakeLock.addEventListener("release", () => {
+          wakeLock = null;
+          actualizarEstado();
+        });
+        actualizarEstado();
+      } catch (e) {
+        actualizarEstado();
+      }
+    }
 
     function actualizarEtiquetas() {
       document.getElementById("val-l").textContent = Math.round(Number(volL.value) * 100) + "%";
@@ -193,17 +232,20 @@
       el.addEventListener("input", () => aplicarParametros(true));
     });
 
-    btnSonido.addEventListener("click", () => {
+    btnSonido.addEventListener("click", async () => {
       sonidoActivo = !sonidoActivo;
       if (sonidoActivo) {
         btnSonido.textContent = "Sonido: ON (A consola)";
         btnSonido.className = "btn-on";
+        if (ctx && ctx.state === "suspended") {
+          await ctx.resume().catch(() => {});
+        }
       } else {
         btnSonido.textContent = "Sonido: OFF (Mute)";
         btnSonido.className = "btn-off";
       }
       aplicarParametros(true);
-      estadoEl.textContent = `Estado: ${stream ? "Audio listo" : "Audio inactivo"} · Salida ${sonidoActivo ? "ACTIVA" : "MUTEADA"}`;
+      actualizarEstado();
     });
 
     btnIniciar.addEventListener("click", async () => {
@@ -238,10 +280,11 @@
           eqHigh.type = "highshelf";
           eqHigh.frequency.value = 4500;
 
-          splitter = ctx.createChannelSplitter(2);
           gainL = ctx.createGain();
           gainR = ctx.createGain();
           merger = ctx.createChannelMerger(2);
+          merger.channelCount = 2;
+          merger.channelCountMode = "explicit";
 
           masterGain = ctx.createGain();
           masterGain.gain.value = 0;
@@ -249,10 +292,10 @@
           source.connect(eqLow);
           eqLow.connect(eqMid);
           eqMid.connect(eqHigh);
-          eqHigh.connect(splitter);
 
-          splitter.connect(gainL, 0);
-          splitter.connect(gainR, 1);
+          eqHigh.connect(gainL);
+          eqHigh.connect(gainR);
+
           gainL.connect(merger, 0, 0);
           gainR.connect(merger, 0, 1);
 
@@ -264,15 +307,28 @@
           await ctx.resume();
         }
 
+        await pedirWakeLock();
         aplicarParametros(false);
         btnIniciar.textContent = "Audio activo";
-        estadoEl.textContent = `Estado: Audio listo · Salida ${sonidoActivo ? "ACTIVA" : "MUTEADA"}`;
+        actualizarEstado();
       } catch (err) {
         estadoEl.textContent = "No se pudo acceder al audio. Revisá los permisos del micrófono.";
       }
     });
 
+    document.addEventListener("visibilitychange", async () => {
+      if (document.visibilityState === "visible" && stream) {
+        if (ctx && ctx.state === "suspended") {
+          await ctx.resume().catch(() => {});
+        }
+        await pedirWakeLock();
+        aplicarParametros(true);
+        actualizarEstado();
+      }
+    });
+
     actualizarEtiquetas();
+    actualizarEstado();
   </script>
 </body>
 </html>

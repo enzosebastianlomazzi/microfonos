@@ -1,0 +1,11 @@
+{
+  "name": "Puente Vivo — Audio a Consola",
+  "short_name": "Puente Vivo",
+  "description": "Entrada de audio, ecualización y salida en vivo desde el celular.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#090d14",
+  "theme_color": "#090d14",
+  "orientation": "portrait"
+}

@@ -71,6 +71,14 @@
       cursor: pointer;
     }
 
+    .btn-secundario {
+      flex: 0 0 auto;
+      min-width: 110px;
+      background: #1e293b;
+      color: #f8fafc;
+      border: 1px solid rgba(255, 255, 255, 0.15);
+    }
+
     .btn-iniciar {
       background: #3a86ff;
       color: #ffffff;
@@ -84,6 +92,16 @@
     .btn-on {
       background: #06d6a0;
       color: #091015;
+    }
+
+    .btn-rec {
+      background: #f59e0b;
+      color: #091015;
+    }
+
+    .btn-rec-activo {
+      background: #dc2626;
+      color: #ffffff;
     }
 
     .control {
@@ -113,6 +131,33 @@
       color: #fbbf24;
       font-weight: 600;
     }
+
+    .grabacion-box {
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+      padding-top: 4px;
+    }
+
+    .grabacion-box.visible {
+      display: flex;
+    }
+
+    audio {
+      width: 100%;
+    }
+
+    .descarga-link {
+      display: inline-block;
+      text-align: center;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: #1e293b;
+      color: #38bdf8;
+      font-weight: 700;
+      text-decoration: none;
+      font-size: 0.9rem;
+    }
   </style>
 </head>
 <body>
@@ -122,17 +167,32 @@
       Enchufá el plug a la consola siempre con <strong>Sonido: OFF</strong> para evitar golpes.
       <span class="alerta">Activá No molestar en el celular para evitar notificaciones de WhatsApp.</span>
     </p>
+
     <div class="control">
       <label for="selector-entrada"><span>Entrada de audio</span></label>
-      <select id="selector-entrada">
-        <option value="">Micrófono por defecto del sistema</option>
-      </select>
+      <div class="fila">
+        <select id="selector-entrada" style="flex: 1;">
+          <option value="">Micrófono por defecto del sistema</option>
+        </select>
+        <button id="btn-refrescar" class="btn-secundario" type="button">Actualizar lista</button>
+      </div>
     </div>
+
     <div class="fila">
       <button id="btn-iniciar" class="btn-iniciar" type="button">Activar audio</button>
       <button id="btn-sonido" class="btn-off" type="button">Sonido: OFF (Mute)</button>
     </div>
-    <div id="estado" class="aviso">Estado: Audio inactivo · Salida MUTEADA</div>
+
+    <div class="fila">
+      <button id="btn-grabar" class="btn-rec" type="button">Grabar audio</button>
+    </div>
+
+    <div id="estado" class="aviso">Estado: Audio inactivo · Salida MUTEADA · Grabación: lista</div>
+
+    <div id="grabacion-box" class="grabacion-box">
+      <audio id="reproductor-grabacion" controls></audio>
+      <a id="enlace-descarga" class="descarga-link" href="#" download="puente-vivo-grabacion.webm">Descargar grabación</a>
+    </div>
   </div>
 
   <div class="panel">
@@ -168,14 +228,25 @@
       navigator.serviceWorker.register("sw.js").catch(() => {});
     }
 
-    let ctx, stream, source, eqLow, eqMid, eqHigh, panner, balanceGain, masterGain;
+    let ctx, stream, source, eqLow, eqMid, eqHigh, panner, balanceGain, masterGain, grabacionDest;
     let wakeLock = null;
+    let audioEncendido = false;
     let sonidoActivo = false;
+
+    let mediaRecorder = null;
+    let chunksGrabacion = [];
+    let grabando = false;
+    let urlGrabacionActual = null;
 
     const estadoEl = document.getElementById("estado");
     const selectorEntrada = document.getElementById("selector-entrada");
+    const btnRefrescar = document.getElementById("btn-refrescar");
     const btnIniciar = document.getElementById("btn-iniciar");
     const btnSonido = document.getElementById("btn-sonido");
+    const btnGrabar = document.getElementById("btn-grabar");
+    const grabacionBox = document.getElementById("grabacion-box");
+    const reproductorGrabacion = document.getElementById("reproductor-grabacion");
+    const enlaceDescarga = document.getElementById("enlace-descarga");
 
     const volL = document.getElementById("vol-l");
     const volR = document.getElementById("vol-r");
@@ -184,7 +255,7 @@
     const eqT = document.getElementById("eq-t");
 
     function obtenerLatenciaTexto() {
-      if (!ctx) return "";
+      if (!ctx || !audioEncendido) return "";
       const base = typeof ctx.baseLatency === "number" ? ctx.baseLatency : 0;
       const out = typeof ctx.outputLatency === "number" ? ctx.outputLatency : 0;
       const totalMs = Math.round((base + out) * 1000);
@@ -196,11 +267,11 @@
         estadoEl.textContent = mensajeExtra;
         return;
       }
-      const audioListo = Boolean(stream && ctx && ctx.state !== "closed");
-      const estadoAudio = audioListo ? "Audio listo" : "Audio inactivo";
+      const estadoAudio = audioEncendido ? "Audio listo" : "Audio inactivo";
       const estadoSalida = sonidoActivo ? "ACTIVA" : "MUTEADA";
-      const wakeTexto = wakeLock ? " · Pantalla: activa" : "";
-      estadoEl.textContent = `Estado: ${estadoAudio} · Salida ${estadoSalida}${obtenerLatenciaTexto()}${wakeTexto}`;
+      const estadoGrab = grabando ? "GRABANDO" : "lista";
+      const wakeTexto = wakeLock && audioEncendido ? " · Pantalla: activa" : "";
+      estadoEl.textContent = `Estado: ${estadoAudio} · Salida ${estadoSalida} · Grabación: ${estadoGrab}${obtenerLatenciaTexto()}${wakeTexto}`;
     }
 
     async function listarEntradas(deviceIdSeleccionado = "") {
@@ -216,25 +287,58 @@
           opt.textContent = entrada.label || `Entrada de audio ${idx + 1}`;
           selectorEntrada.appendChild(opt);
         });
-        if (valorActual) {
+        if (valorActual && entradas.some((e) => e.deviceId === valorActual)) {
           selectorEntrada.value = valorActual;
+        } else {
+          selectorEntrada.value = "";
         }
       } catch (e) {}
     }
 
     function detenerStreamActual() {
-      if (stream) {
-        stream.getTracks().forEach((track) => track.stop());
-        stream = null;
-      }
       if (source) {
         try { source.disconnect(); } catch (e) {}
         source = null;
       }
+      if (stream) {
+        stream.getTracks().forEach((track) => track.stop());
+        stream = null;
+      }
+    }
+
+    async function liberarWakeLock() {
+      if (wakeLock) {
+        try { await wakeLock.release(); } catch (e) {}
+        wakeLock = null;
+      }
+    }
+
+    async function apagarAudioCompleto() {
+      if (grabando) {
+        detenerGrabacion();
+      }
+      sonidoActivo = false;
+      btnSonido.textContent = "Sonido: OFF (Mute)";
+      btnSonido.className = "btn-off";
+
+      if (ctx && masterGain) {
+        masterGain.gain.setTargetAtTime(0, ctx.currentTime, 0.01);
+      }
+
+      detenerStreamActual();
+      await liberarWakeLock();
+
+      if (ctx && ctx.state === "running") {
+        await ctx.suspend().catch(() => {});
+      }
+
+      audioEncendido = false;
+      btnIniciar.textContent = "Activar audio";
+      actualizarEstado();
     }
 
     async function pedirWakeLock() {
-      if (!("wakeLock" in navigator) || !stream) return;
+      if (!("wakeLock" in navigator) || !stream || !audioEncendido) return;
       try {
         if (wakeLock) return;
         wakeLock = await navigator.wakeLock.request("screen");
@@ -275,8 +379,31 @@
         panner.pan.setTargetAtTime(panPos, now, tc);
       }
 
-      const destinoMaster = sonidoActivo ? 1 : 0;
+      const destinoMaster = (audioEncendido && sonidoActivo) ? 1 : 0;
       masterGain.gain.setTargetAtTime(destinoMaster, now, 0.04);
+    }
+
+    async function solicitarStreamConFallback(deviceId) {
+      const baseAudio = {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false
+      };
+      if (!deviceId) {
+        return await navigator.mediaDevices.getUserMedia({ audio: baseAudio, video: false });
+      }
+      try {
+        return await navigator.mediaDevices.getUserMedia({
+          audio: { ...baseAudio, deviceId: { exact: deviceId } },
+          video: false
+        });
+      } catch (err) {
+        if (err && err.name === "NotFoundError") {
+          selectorEntrada.value = "";
+          return await navigator.mediaDevices.getUserMedia({ audio: baseAudio, video: false });
+        }
+        throw err;
+      }
     }
 
     async function abrirFlujoAudio(forzarReinicio = false) {
@@ -286,18 +413,7 @@
       }
 
       if (!stream) {
-        const audioConstraints = {
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: false
-        };
-        if (elegido) {
-          audioConstraints.deviceId = { exact: elegido };
-        }
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: audioConstraints,
-          video: false
-        });
+        stream = await solicitarStreamConFallback(elegido);
       }
 
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -321,9 +437,12 @@
         masterGain = ctx.createGain();
         masterGain.gain.value = 0;
 
+        grabacionDest = ctx.createMediaStreamDestination();
+
         eqLow.connect(eqMid);
         eqMid.connect(eqHigh);
         eqHigh.connect(balanceGain);
+        eqHigh.connect(grabacionDest);
 
         if (typeof ctx.createStereoPanner === "function") {
           panner = ctx.createStereoPanner();
@@ -345,19 +464,110 @@
         await ctx.resume();
       }
 
-      await listarEntradas(elegido);
+      audioEncendido = true;
+      await listarEntradas(selectorEntrada.value);
       await pedirWakeLock();
       aplicarParametros(false);
       btnIniciar.textContent = "Audio activo";
       actualizarEstado();
     }
 
+    function elegirMimeTypeGrabacion() {
+      if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function") {
+        return "";
+      }
+      const candidatos = [
+        "audio/webm;codecs=opus",
+        "audio/webm",
+        "audio/ogg;codecs=opus",
+        "audio/mp4"
+      ];
+      return candidatos.find((tipo) => MediaRecorder.isTypeSupported(tipo)) || "";
+    }
+
+    function iniciarGrabacion() {
+      if (!grabacionDest || !grabacionDest.stream || typeof MediaRecorder === "undefined") {
+        actualizarEstado("No se puede grabar en este navegador o falta activar el audio.");
+        return;
+      }
+
+      chunksGrabacion = [];
+      const mimeType = elegirMimeTypeGrabacion();
+      mediaRecorder = mimeType
+        ? new MediaRecorder(grabacionDest.stream, { mimeType })
+        : new MediaRecorder(grabacionDest.stream);
+
+      mediaRecorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          chunksGrabacion.push(ev.data);
+        }
+      };
+
+      mediaRecorder.onstop = () => {
+        const tipoFinal = mediaRecorder.mimeType || mimeType || "audio/webm";
+        const blob = new Blob(chunksGrabacion, { type: tipoFinal });
+        if (urlGrabacionActual) {
+          URL.revokeObjectURL(urlGrabacionActual);
+        }
+        urlGrabacionActual = URL.createObjectURL(blob);
+        const ext = tipoFinal.includes("ogg") ? "ogg" : tipoFinal.includes("mp4") ? "m4a" : "webm";
+        reproductorGrabacion.src = urlGrabacionActual;
+        enlaceDescarga.href = urlGrabacionActual;
+        enlaceDescarga.download = `puente-vivo-grabacion.${ext}`;
+        grabacionBox.classList.add("visible");
+        grabando = false;
+        btnGrabar.textContent = "Grabar audio";
+        btnGrabar.className = "btn-rec";
+        actualizarEstado();
+      };
+
+      mediaRecorder.start();
+      grabando = true;
+      btnGrabar.textContent = "Detener grabación";
+      btnGrabar.className = "btn-rec-activo";
+      actualizarEstado();
+    }
+
+    function detenerGrabacion() {
+      if (mediaRecorder && mediaRecorder.state !== "inactive") {
+        mediaRecorder.stop();
+      } else {
+        grabando = false;
+        btnGrabar.textContent = "Grabar audio";
+        btnGrabar.className = "btn-rec";
+        actualizarEstado();
+      }
+    }
+
+    btnGrabar.addEventListener("click", async () => {
+      if (!grabando) {
+        try {
+          if (!audioEncendido || !stream || !ctx) {
+            await abrirFlujoAudio(false);
+          } else if (ctx.state === "suspended") {
+            await ctx.resume().catch(() => {});
+          }
+          iniciarGrabacion();
+        } catch (err) {
+          const detalle = err && err.name ? ` (${err.name})` : "";
+          actualizarEstado(`No se pudo iniciar la grabación${detalle}.`);
+        }
+      } else {
+        detenerGrabacion();
+      }
+    });
+
+    btnRefrescar.addEventListener("click", async () => {
+      await listarEntradas(selectorEntrada.value);
+      actualizarEstado();
+    });
+
     [volL, volR, eqB, eqM, eqT].forEach((el) => {
       el.addEventListener("input", () => aplicarParametros(true));
     });
 
     selectorEntrada.addEventListener("change", async () => {
-      if (!stream) return;
+      if (!audioEncendido) return;
       try {
         await abrirFlujoAudio(true);
       } catch (err) {
@@ -371,6 +581,18 @@
       if (sonidoActivo) {
         btnSonido.textContent = "Sonido: ON (A consola)";
         btnSonido.className = "btn-on";
+        if (!audioEncendido) {
+          try {
+            await abrirFlujoAudio(false);
+          } catch (err) {
+            sonidoActivo = false;
+            btnSonido.textContent = "Sonido: OFF (Mute)";
+            btnSonido.className = "btn-off";
+            const detalle = err && err.name ? ` (${err.name})` : "";
+            actualizarEstado(`No se pudo acceder al audio${detalle}. Revisá los permisos del micrófono.`);
+            return;
+          }
+        }
         if (ctx && ctx.state === "suspended") {
           await ctx.resume().catch(() => {});
         }
@@ -383,6 +605,10 @@
     });
 
     btnIniciar.addEventListener("click", async () => {
+      if (audioEncendido) {
+        await apagarAudioCompleto();
+        return;
+      }
       try {
         await abrirFlujoAudio(false);
       } catch (err) {
@@ -392,7 +618,7 @@
     });
 
     document.addEventListener("visibilitychange", async () => {
-      if (document.visibilityState === "visible" && stream) {
+      if (document.visibilityState === "visible" && audioEncendido && stream) {
         if (ctx && ctx.state === "suspended") {
           await ctx.resume().catch(() => {});
         }

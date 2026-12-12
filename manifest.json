@@ -10,9 +10,15 @@
   "orientation": "portrait",
   "icons": [
     {
-      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='96' fill='%23090d14'/%3E%3Ccircle cx='256' cy='256' r='148' fill='%23121824' stroke='%23ffbe0b' stroke-width='18'/%3E%3Cpath d='M188 308V204l136-40v128' fill='none' stroke='%2306d6a0' stroke-width='22' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='164' cy='312' r='32' fill='%2306d6a0'/%3E%3Ccircle cx='300' cy='292' r='32' fill='%233a86ff'/%3E%3C/svg%3E",
-      "sizes": "any",
-      "type": "image/svg+xml",
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
       "purpose": "any"
     }
   ]

@@ -254,12 +254,30 @@
     const eqM = document.getElementById("eq-m");
     const eqT = document.getElementById("eq-t");
 
-    function obtenerLatenciaTexto() {
+    function crearAudioContextBajaLatencia() {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      try {
+        return new AudioCtx({
+          latencyHint: "interactive",
+          sampleRate: 48000
+        });
+      } catch (e) {
+        return new AudioCtx({
+          latencyHint: "interactive"
+        });
+      }
+    }
+
+    function obtenerInfoAudioTexto() {
       if (!ctx || !audioEncendido) return "";
+      const srTexto = typeof ctx.sampleRate === "number" && ctx.sampleRate > 0
+        ? ` · ${Math.round(ctx.sampleRate / 1000 * 10) / 10} kHz`
+        : "";
       const base = typeof ctx.baseLatency === "number" ? ctx.baseLatency : 0;
       const out = typeof ctx.outputLatency === "number" ? ctx.outputLatency : 0;
       const totalMs = Math.round((base + out) * 1000);
-      return totalMs > 0 ? ` · Latencia: ${totalMs} ms` : "";
+      const latTexto = totalMs > 0 ? ` · Latencia: ${totalMs} ms` : "";
+      return `${srTexto}${latTexto}`;
     }
 
     function actualizarEstado(mensajeExtra = "") {
@@ -271,7 +289,7 @@
       const estadoSalida = sonidoActivo ? "ACTIVA" : "MUTEADA";
       const estadoGrab = grabando ? "GRABANDO" : "lista";
       const wakeTexto = wakeLock && audioEncendido ? " · Pantalla: activa" : "";
-      estadoEl.textContent = `Estado: ${estadoAudio} · Salida ${estadoSalida} · Grabación: ${estadoGrab}${obtenerLatenciaTexto()}${wakeTexto}`;
+      estadoEl.textContent = `Estado: ${estadoAudio} · Salida ${estadoSalida} · Grabación: ${estadoGrab}${obtenerInfoAudioTexto()}${wakeTexto}`;
     }
 
     async function listarEntradas(deviceIdSeleccionado = "") {
@@ -416,9 +434,8 @@
         stream = await solicitarStreamConFallback(elegido);
       }
 
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!ctx) {
-        ctx = new AudioCtx({ latencyHint: "interactive" });
+        ctx = crearAudioContextBajaLatencia();
 
         eqLow = ctx.createBiquadFilter();
         eqLow.type = "lowshelf";
